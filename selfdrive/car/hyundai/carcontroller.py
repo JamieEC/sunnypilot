@@ -8,6 +8,7 @@ from openpilot.selfdrive.car import DT_CTRL, apply_driver_steer_torque_limits, c
 from openpilot.selfdrive.car.hyundai import hyundaicanfd, hyundaican
 from openpilot.selfdrive.car.hyundai.hyundaicanfd import CanBus
 from openpilot.selfdrive.car.hyundai.values import HyundaiFlags, HyundaiFlagsSP, Buttons, CarControllerParams, CANFD_CAR, CAR, CAMERA_SCC_CAR, LEGACY_SAFETY_MODE_CAR
+from openpilot.selfdrive.car.hyundai.stock_long_debug import stock_long_stage
 from openpilot.selfdrive.car.interfaces import CarControllerBase
 from openpilot.selfdrive.controls.lib.drive_helpers import HYUNDAI_V_CRUISE_MIN
 
@@ -90,6 +91,8 @@ class CarController(CarControllerBase):
     self.slc_state = 0
     self.m_tsc_state = 0
     self.cruise_button = None
+    self.stock_long_debug_pm = messaging.PubMaster(["customReservedRawData0"]) if CP.carFingerprint == CAR.HYUNDAI_GENESIS else None
+    self.last_stock_long_debug = None
     self.speed_diff = 0
     self.v_tsc = 0
     self.m_tsc = 0
@@ -124,6 +127,12 @@ class CarController(CarControllerBase):
     return 19 if hud_control.leadVisible else 0
 
   def update(self, CC, CS, now_nanos):
+    debug_button_held = CS.cruise_buttons[-1] != Buttons.NONE
+    debug_cooldown = self.timer > 0
+    debug_pause = self.button_type == 3
+    debug_button = None
+    debug_queued = False
+
     if not self.CP.pcmCruiseSpeed or (self.CP.openpilotLongitudinalControl and self.frame % 5 == 0):
       self.sm.update(0)
 
@@ -283,6 +292,7 @@ class CarController(CarControllerBase):
         can_sends.extend(self.create_button_messages(CC, CS, use_clu11=True))
         if not (CC.cruiseControl.cancel or CC.cruiseControl.resume) and CS.out.cruiseState.enabled and not self.CP.pcmCruiseSpeed:
           self.cruise_button = self.get_cruise_buttons(CS, CC.vCruise)
+          debug_button = self.cruise_button
           if self.cruise_button is not None:
             if self.CP.carFingerprint in LEGACY_SAFETY_MODE_CAR:
               send_freq = 1
@@ -292,6 +302,7 @@ class CarController(CarControllerBase):
               if (self.frame - self.last_button_frame) * DT_CTRL > 0.1 * send_freq:
                 # send 25 messages at a time to increases the likelihood of cruise buttons being accepted
                 can_sends.extend([hyundaican.create_clu11(self.packer, self.frame, CS.clu11, self.cruise_button, self.CP)] * 25)
+                debug_queued = True
                 if (self.frame - self.last_button_frame) * DT_CTRL >= 0.15 * send_freq:
                   self.last_button_frame = self.frame
             elif self.frame % 2 == 0:
@@ -326,6 +337,17 @@ class CarController(CarControllerBase):
     new_actuators.steer = apply_steer / self.params.STEER_MAX
     new_actuators.steerOutputCan = apply_steer
     new_actuators.accel = accel
+
+    if self.stock_long_debug_pm is not None:
+      stage = stock_long_stage(not self.CP.openpilotLongitudinalControl and not self.CP.pcmCruiseSpeed,
+                               CS.out.cruiseState.enabled, CC.cruiseControl.cancel or CC.cruiseControl.resume,
+                               debug_button_held, debug_cooldown, debug_pause, debug_button is not None, debug_queued)
+      debug_data = bytes((stage, debug_button or 0))
+      if debug_data != self.last_stock_long_debug or self.frame % 10 == 0:
+        debug_msg = messaging.new_message(None, valid=True)
+        debug_msg.customReservedRawData0 = debug_data
+        self.stock_long_debug_pm.send("customReservedRawData0", debug_msg)
+        self.last_stock_long_debug = debug_data
 
     self.frame += 1
     return new_actuators, can_sends
