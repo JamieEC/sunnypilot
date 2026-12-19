@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Stock cruise overlay. Run via the process manager. Version 1.0.0: compact diagnostic display."""
+
 import signal
 import time
 from collections import deque
@@ -40,8 +42,6 @@ class RotatedDebugWindow(QWidget):
     self.lines = []
     self.font = QFont("monospace")
     panel_width = int(screen.width() * 0.36)
-    font_size = min(screen.width() // 70, int(panel_width / 15 * 0.75), 32)
-    self.font.setPixelSize(max(18, font_size))
     self.font.setBold(True)
     self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
     self.setAttribute(Qt.WA_TranslucentBackground)
@@ -65,10 +65,17 @@ class RotatedDebugWindow(QWidget):
     painter.fillRect(content_rect, QColor(0, 0, 0, 205))
     painter.setPen(QColor("#5ee7ff"))
     painter.drawRect(content_rect.adjusted(1, 1, -1, -1))
-    painter.setFont(self.font)
-    metrics = painter.fontMetrics()
-    line_height = metrics.lineSpacing() + 3
     available_width = int(content_rect.width()) - 32
+    available_height = int(content_rect.height()) - 28
+    for font_size in range(52, 17, -1):
+      self.font.setPixelSize(font_size)
+      painter.setFont(self.font)
+      metrics = painter.fontMetrics()
+      line_height = metrics.lineSpacing() + 3
+      if line_height * len(self.lines) <= available_height and all(
+        metrics.horizontalAdvance(text) <= available_width for text, _ in self.lines
+      ):
+        break
     y = 16 + metrics.ascent()
     for text, color in self.lines:
       if y + metrics.descent() > content_rect.height() - 12:
@@ -93,19 +100,15 @@ def main():
   last_rx_time = None
   last_rx_button = 0
   last_rx_data = ""
-  last_rx_change_time = None
   rx_frames = deque()
   last_speed_change_time = None
   last_speed_change = None
   previous_reported_speed = None
-  previous_requested_button = None
-  request_started_time = None
 
   def update():
     nonlocal last_tx_time, last_tx_button, last_tx_data
-    nonlocal last_rx_time, last_rx_button, last_rx_data, last_rx_change_time
+    nonlocal last_rx_time, last_rx_button, last_rx_data
     nonlocal last_speed_change_time, last_speed_change, previous_reported_speed
-    nonlocal previous_requested_button, request_started_time
     sm.update(0)
     now = time.monotonic()
 
@@ -120,10 +123,7 @@ def main():
     if sm.updated["can"]:
       for frame in sm["can"]:
         if frame.address == CLU11_ADDRESS and frame.src == CLU11_BUS and len(frame.dat):
-          button = frame.dat[0] & 0x7
-          if button != last_rx_button:
-            last_rx_change_time = now
-          last_rx_button = button
+          last_rx_button = frame.dat[0] & 0x7
           last_rx_data = bytes(frame.dat).hex(" ")
           last_rx_time = now
           rx_frames.append(now)
@@ -153,25 +153,18 @@ def main():
     previous_reported_speed = cruise_state.speed
 
     requested_button = int(debug.cruiseButton)
-    if requested_button != previous_requested_button:
-      request_started_time = now if requested_button else None
-      previous_requested_button = requested_button
-
     tx_age = "never"
     if last_tx_time is not None:
-      tx_age = f"{now - last_tx_time:.2f} s ago"
+      tx_age = f"{now - last_tx_time:.1f}s"
     rx_age = "never"
     if last_rx_time is not None:
-      rx_age = f"{now - last_rx_time:.2f} s ago"
+      rx_age = f"{now - last_rx_time:.1f}s"
     speed_change_age = "never"
     if last_speed_change_time is not None:
-      speed_change_age = f"{now - last_speed_change_time:.1f} s ago"
-    speed_change = "no change observed"
+      speed_change_age = f"{now - last_speed_change_time:.1f}s"
+    speed_change = "none"
     if last_speed_change is not None:
-      speed_change = f"{last_speed_change[0]:.1f} -> {last_speed_change[1]:.1f} km/h"
-    request_age = "not requesting"
-    if request_started_time is not None:
-      request_age = f"{now - request_started_time:.2f} s"
+      speed_change = f"{last_speed_change[0]:.1f}>{last_speed_change[1]:.1f} {speed_change_age}"
 
     tx_color = "#ffc857" if tx_frames else "#9aa0a6"
     rx_color = "#5ee7ff" if rx_frames else "#9aa0a6"
@@ -179,21 +172,15 @@ def main():
     speed_color = "#62e890" if cruise_state.enabled else "#ffcc66"
     change_color = "#62e890" if last_speed_change is not None else "#d7dce2"
     window.setLines([
-      ("STOCK LONG DEBUG", "#5ee7ff"),
-      (f"[TARGET] Planner {debug.finalSpeedKph:.1f} km/h", "#ffcc66"),
-      (f"[CAR] Set speed {read_speed_kph:.1f} km/h - {'ON' if cruise_state.enabled else 'OFF'}", speed_color),
-      (f"[CHANGE] {speed_change} ({speed_change_age})", change_color),
-      (f"[TRACK] Read {debug.vSetDis:.0f} | target {debug.targetSpeed:.0f} | diff {debug.speedDiff:+.1f}", "#d7dce2"),
-      (f"[REQUEST] {button_name(requested_button)} for {request_age}", request_color),
-      (f"[STATE] {BUTTON_STATES.get(int(debug.buttonType), str(debug.buttonType))}", "#d7dce2"),
-      (f"[TX] Panda queued {button_name(last_tx_button)} ({tx_age})", tx_color),
-      (f"[TX] CLU11 {last_tx_data or 'none'}", "#ffc857"),
-      (f"[TX] {len(tx_frames)} frames in last second", tx_color),
-      (f"[RX] Bus button {button_name(last_rx_button)} ({rx_age})", rx_color),
-      (f"[RX] Transition {f'{now - last_rx_change_time:.1f} s ago' if last_rx_change_time is not None else 'never'}", rx_color),
-      (f"[RX] CLU11 {last_rx_data or 'none'}", "#5ee7ff"),
-      (f"[RX] {len(rx_frames)} frames in last second", rx_color),
-      ("[NOTE] CAN seen != cruise accepted", "#ff8c8c"),
+      (f"TARGET {debug.finalSpeedKph:.1f} km/h", "#ffcc66"),
+      (f"CAR {read_speed_kph:.1f} km/h {'ON' if cruise_state.enabled else 'OFF'}", speed_color),
+      (f"CHANGE {speed_change}", change_color),
+      (f"CTRL {debug.vSetDis:.0f}>{debug.targetSpeed:.0f} D{debug.speedDiff:+.1f}", "#d7dce2"),
+      (f"REQ {button_name(requested_button)} {BUTTON_STATES.get(int(debug.buttonType), str(debug.buttonType))}", request_color),
+      (f"TX {button_name(last_tx_button)} {tx_age} {len(tx_frames)}/s", tx_color),
+      (f"TX DATA {last_tx_data or 'none'}", "#ffc857"),
+      (f"RX {button_name(last_rx_button)} {rx_age} {len(rx_frames)}/s", rx_color),
+      (f"RX DATA {last_rx_data or 'none'}", "#5ee7ff"),
     ])
     window.show()
 
