@@ -3,6 +3,7 @@ import cereal.messaging as messaging
 from openpilot.common.conversions import Conversions as CV
 from openpilot.common.numpy_fast import clip, interp
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from opendbc.can.packer import CANPacker
 from openpilot.selfdrive.car import DT_CTRL, apply_driver_steer_torque_limits, common_fault_avoidance, make_tester_present_msg
 from openpilot.selfdrive.car.hyundai import hyundaicanfd, hyundaican
@@ -284,6 +285,8 @@ class CarController(CarControllerBase):
         can_sends.extend(self.create_button_messages(CC, CS, use_clu11=True))
         if not (CC.cruiseControl.cancel or CC.cruiseControl.resume) and CS.out.cruiseState.enabled and not self.CP.pcmCruiseSpeed:
           self.cruise_button = self.get_cruise_buttons(CS, CC.vCruise)
+          cloudlog.info(f"stocklong f={self.frame} req={self.cruise_button} state={self.button_type} "
+                        f"count={self.button_count} timer={self.timer} target={self.target_speed} set={self.v_set_dis}")
           if self.cruise_button is not None:
             if self.CP.carFingerprint in LEGACY_SAFETY_MODE_CAR:
               send_freq = 1
