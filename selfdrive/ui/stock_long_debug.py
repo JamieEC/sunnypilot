@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stock cruise overlay. Run via the process manager. Version 1.1.0: full-rate CAN and Panda diagnostics."""
+"""Stock cruise overlay. Run via the process manager. Version 1.2.0: CLU11 counter step direction."""
 
 import signal
 import time
@@ -19,6 +19,7 @@ CLU11_BUS = 0
 RECENT_WINDOW = 1.0
 ECHO_SRC = 128  # Panda "returned" bus 0 frames (see panda/python/__init__.py unpack)
 REJECT_SRC = 192  # Panda "rejected" bus 0 frames (see panda/python/__init__.py unpack)
+COUNTER_STEPS = {0: "=", 1: "+1", 15: "-1"}  # alive counter change between consecutive CLU11 messages (mod 16)
 BUTTON_NAMES = {
   0: "NONE",
   1: "RES/ACCEL",
@@ -114,13 +115,16 @@ def main():
 
     for msg in messaging.drain_sock(sendcan_sock):
       sendcan_times.append(now)
-      cycle_has_clu11 = False
+      msg_counter = None
       for frame in msg.sendcan:
         if frame.address == CLU11_ADDRESS and frame.src == CLU11_BUS and len(frame.dat) >= 4:
-          cycle_has_clu11 = True
-          last.update(tx_time=now, tx_button=frame.dat[0] & 0x7, tx_counter=frame.dat[3] >> 4, tx_data=bytes(frame.dat).hex(" "))
-      if cycle_has_clu11:
+          msg_counter = frame.dat[3] >> 4
+          last.update(tx_time=now, tx_button=frame.dat[0] & 0x7, tx_counter=msg_counter, tx_data=bytes(frame.dat).hex(" "))
+      if msg_counter is not None:
         tx_cycles.append(now)
+        if "msg_counter" in last:
+          last["tx_step"] = COUNTER_STEPS.get((msg_counter - last["msg_counter"]) % 16, "??")
+        last["msg_counter"] = msg_counter
 
     for msg in messaging.drain_sock(can_sock):
       for frame in msg.can:
@@ -184,7 +188,7 @@ def main():
       (f"CAR {read_speed_kph:.1f} km/h {'ON' if cruise_state.enabled else 'OFF'}", speed_color),
       (f"READ {debug.vSetDis:.0f} TGT {debug.targetSpeed:.0f} D{debug.speedDiff:+.0f}", "#d7dce2"),
       (f"REQ {button_name(requested_button)} {BUTTON_STATES.get(int(debug.buttonType), str(debug.buttonType))}", request_color),
-      (f"TX {len(tx_cycles)}/s CTR {last.get('tx_counter', '-')} {tx_age}", tx_color),
+      (f"TX {len(tx_cycles)}/s CTR {last.get('tx_counter', '-')} {last.get('tx_step', '-')} {tx_age}", tx_color),
       (f"DATA {last.get('tx_data', '-')}", "#ffc857"),
       (f"ECHO {len(echo_times)}/s REJ {len(reject_times)}/s", echo_color),
       (f"SENDCAN {len(sendcan_times)}/s CC {'OK' if cc_alive else 'STALE'}", "#62e890" if cc_alive else "#ff8c8c"),

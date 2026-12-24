@@ -57,6 +57,7 @@ class CarController(CarControllerBase):
     self.apply_steer_last = 0
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
+    self.clu11_counter = 0
 
     self.disengage_blink = 0.
     self.lat_disengage_init = False
@@ -291,7 +292,9 @@ class CarController(CarControllerBase):
               # send resume at a max freq of 10Hz
               if (self.frame - self.last_button_frame) * DT_CTRL > 0.1 * send_freq:
                 # send 25 messages at a time to increases the likelihood of cruise buttons being accepted
-                can_sends.extend([hyundaican.create_clu11(self.packer, self.frame, CS.clu11, self.cruise_button, self.CP)] * 25)
+                # Genesis: advance the alive counter once per message; frame-based values step backwards at this send spacing
+                counter = self.next_clu11_counter() if self.CP.carFingerprint == CAR.HYUNDAI_GENESIS else self.frame
+                can_sends.extend([hyundaican.create_clu11(self.packer, counter, CS.clu11, self.cruise_button, self.CP)] * 25)
                 if (self.frame - self.last_button_frame) * DT_CTRL >= 0.15 * send_freq:
                   self.last_button_frame = self.frame
             elif self.frame % 2 == 0:
@@ -365,6 +368,10 @@ class CarController(CarControllerBase):
             self.last_button_frame = self.frame
 
     return can_sends
+
+  def next_clu11_counter(self):
+    self.clu11_counter = (self.clu11_counter + 1) % 0x10
+    return self.clu11_counter
 
   # multikyd methods, sunnyhaibin logic
   def get_cruise_buttons_status(self, CS):
